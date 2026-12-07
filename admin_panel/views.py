@@ -1,6 +1,7 @@
 import threading
 import os
 import json
+import hmac
 import hashlib
 import secrets
 import re
@@ -99,19 +100,20 @@ def read_buildings():
 
 
 def sync_remote_stores_background(data):
-    """Sync to MongoDB Atlas Cloud & Local MongoDB in background"""
-    mongo_uris = [
-        "mongodb+srv://lnwpoon:poon300450@sensordata.80rr4am.mongodb.net/?appName=Sensordata",
-        "mongodb://localhost:27017/",
-    ]
+    """Sync to MongoDB (only if MONGODB_URI configured) & Local MySQL in background"""
+    mongo_uris = []
+    env_mongo = os.getenv("MONGODB_URI", "").strip()
+    if env_mongo:
+        mongo_uris.append(env_mongo)
+    if os.getenv("ENABLE_LOCAL_MONGO", "False").lower() in ("true", "1", "yes"):
+        mongo_uris.append("mongodb://localhost:27017/")
+
     for uri in mongo_uris:
         try:
             import pymongo
             from pymongo import ReplaceOne
 
-            client = pymongo.MongoClient(
-                uri, serverSelectionTimeoutMS=1500, tlsAllowInvalidCertificates=True
-            )
+            client = pymongo.MongoClient(uri, serverSelectionTimeoutMS=1500)
             db = client["sskru_map"]
             collection = db["buildings"]
             reqs = [ReplaceOne({"id": b["id"]}, dict(b), upsert=True) for b in data]
@@ -239,8 +241,8 @@ def get_admin_credentials():
 
     load_dotenv(override=True)
     return (
-        os.getenv("ADMIN_USERNAME", "lnwpoon007x"),
-        os.getenv("ADMIN_PASSWORD", "poon300450"),
+        os.getenv("ADMIN_USERNAME", "").strip(),
+        os.getenv("ADMIN_PASSWORD", "").strip(),
     )
 
 
@@ -540,6 +542,11 @@ def admin_buildings_api(request):
         )
 
     elif request.method == "POST":
+        if not validate_admin_token(request):
+            return JsonResponse(
+                {"success": False, "message": "ไม่มีสิทธิ์เข้าถึง (ต้องเข้าสู่ระบบผู้ดูแลระบบ)"},
+                status=401,
+            )
         try:
             data = json.loads(request.body)
             if not data.get("name") or not data.get("coords"):
@@ -583,7 +590,13 @@ def admin_building_detail_api(request, building_id):
     if request.method == "GET":
         return JsonResponse({"success": True, "data": buildings[idx]})
 
-    elif request.method == "PUT":
+    if not validate_admin_token(request):
+        return JsonResponse(
+            {"success": False, "message": "ไม่มีสิทธิ์เข้าถึง (ต้องเข้าสู่ระบบผู้ดูแลระบบ)"},
+            status=401,
+        )
+
+    if request.method == "PUT":
         try:
             data = json.loads(request.body)
             if idx is not None:
@@ -792,7 +805,7 @@ def student_login_api(request):
 
         if student and (student.password_hash or student.password_plain):
             has_reg_pass = True
-            if student.password_hash == hashed_pass or student.password_plain == password:
+            if student.password_hash and hmac.compare_digest(student.password_hash, hashed_pass):
                 pass_matches = True
 
         if not has_reg_pass and acc_match:
@@ -862,6 +875,11 @@ def admin_students_api(request):
         return JsonResponse({"success": True, "data": students})
 
     elif request.method == "POST":
+        if not validate_admin_token(request):
+            return JsonResponse(
+                {"success": False, "message": "ไม่มีสิทธิ์เข้าถึง (ต้องเข้าสู่ระบบผู้ดูแลระบบ)"},
+                status=401,
+            )
         try:
             data = json.loads(request.body)
             student_id = data.get("student_id", "").strip()
@@ -963,6 +981,11 @@ def admin_staff_api(request):
         return JsonResponse({"success": True, "data": staff_list})
 
     elif request.method == "POST":
+        if not validate_admin_token(request):
+            return JsonResponse(
+                {"success": False, "message": "ไม่มีสิทธิ์เข้าถึง (ต้องเข้าสู่ระบบผู้ดูแลระบบ)"},
+                status=401,
+            )
         try:
             data = json.loads(request.body)
             username = data.get("username", "").strip()
@@ -985,18 +1008,16 @@ def admin_staff_api(request):
                 username=username,
                 email=email,
                 password_hash=hashed_pass,
-                password_plain=password,
                 is_approved=is_approved,
                 is_active=True,
             )
 
-            # Sync JSON
+            # Sync JSON (Store hash only, never plaintext)
             accounts = read_json_file(ACCOUNTS_FILE, default={"students": [], "staff": []})
             accounts["staff"].append({
                 "username": username,
                 "email": email,
                 "password_hash": hashed_pass,
-                "password_plain": password,
                 "is_approved": is_approved,
                 "created_at": datetime.now().isoformat(),
             })
@@ -1024,7 +1045,7 @@ def admin_staff_api(request):
             if "password" in data and data["password"].strip():
                 new_p = data["password"].strip()
                 staff.password_hash = hashlib.sha256(new_p.encode("utf-8")).hexdigest()
-                staff.password_plain = new_p
+                staff.password_plain = None
 
             staff.save()
 
@@ -1036,7 +1057,7 @@ def admin_staff_api(request):
                     s["email"] = staff.email
                     if "password" in data and data["password"].strip():
                         s["password_hash"] = staff.password_hash
-                        s["password_plain"] = staff.password_plain
+                        s.pop("password_plain", None)
                     break
             write_json_file(ACCOUNTS_FILE, accounts)
 
@@ -1214,10 +1235,10 @@ def student_register_api(request):
 
         hashed_pass = hashlib.sha256(password.encode("utf-8")).hexdigest()
 
-        # 1. Update Student model in PostgreSQL (Permanent Database Persistence)
+        # 1. Update Student model in PostgreSQL (Permanent Database Persistence - Hash only)
         if student_db:
             student_db.password_hash = hashed_pass
-            student_db.password_plain = password
+            student_db.password_plain = None
             student_db.save()
         else:
             student_db = Student.objects.create(
@@ -1225,11 +1246,10 @@ def student_register_api(request):
                 name=matched_name,
                 year_level=2,
                 password_hash=hashed_pass,
-                password_plain=password,
                 is_active=True,
             )
 
-        # 2. Update JSON accounts as backup
+        # 2. Update JSON accounts as backup (Hash only)
         accounts = read_json_file(ACCOUNTS_FILE, default={"students": [], "staff": []})
         existing_acc = next(
             (
@@ -1242,7 +1262,7 @@ def student_register_api(request):
         )
         if existing_acc:
             existing_acc["password_hash"] = hashed_pass
-            existing_acc["password_plain"] = password
+            existing_acc.pop("password_plain", None)
         else:
             accounts["students"].append(
                 {
@@ -1250,7 +1270,6 @@ def student_register_api(request):
                     "name": matched_name,
                     "faculty": matched_faculty,
                     "password_hash": hashed_pass,
-                    "password_plain": password,
                     "created_at": datetime.now().isoformat(),
                 }
             )
@@ -1299,23 +1318,21 @@ def staff_register_api(request):
 
         hashed_pass = hashlib.sha256(password.encode("utf-8")).hexdigest()
 
-        # 1. Save to PostgreSQL with is_approved=False
+        # 1. Save to PostgreSQL with is_approved=False (Hash only)
         StaffUser.objects.create(
             username=username,
             email=email,
             password_hash=hashed_pass,
-            password_plain=password,
             is_active=True,
             is_approved=False,
         )
 
-        # 2. Save to JSON backup
+        # 2. Save to JSON backup (Hash only)
         accounts = read_json_file(ACCOUNTS_FILE, default={"students": [], "staff": []})
         new_staff = {
             "email": email,
             "username": username,
             "password_hash": hashed_pass,
-            "password_plain": password,
             "is_approved": False,
             "created_at": datetime.now().isoformat(),
         }
@@ -1361,18 +1378,19 @@ def staff_login_api(request):
 
         env_user, env_pass = get_admin_credentials()
 
-        # Admin Login (Only lnwpoon007x / poon300450)
-        if identifier == env_user and password == env_pass:
+        # Admin Login (Credentials loaded strictly from .env)
+        if env_user and env_pass and hmac.compare_digest(identifier, env_user) and hmac.compare_digest(password, env_pass):
             reset_failed_attempts(request, action="staff_login")
             token = create_admin_session()
             if hasattr(request, "session"):
+                request.session.cycle_key()
                 request.session["admin_token"] = token
                 request.session["user_role"] = "admin"
             log_user_activity(
-                "lnwpoon007x",
+                env_user,
                 "ผู้ดูแลระบบ (Admin)",
                 "admin",
-                email="mpoontv1234@gmail.com",
+                email=os.getenv("EMAIL_HOST_USER", ""),
                 request=request,
             )
             return JsonResponse(
@@ -1395,7 +1413,7 @@ def staff_login_api(request):
         staff_email = ""
         staff_is_approved = False
 
-        if staff_match_db and (staff_match_db.password_hash == hashed_pass or staff_match_db.password_plain == password):
+        if staff_match_db and staff_match_db.password_hash and hmac.compare_digest(staff_match_db.password_hash, hashed_pass):
             staff_found = True
             staff_username = staff_match_db.username
             staff_email = staff_match_db.email
@@ -1502,7 +1520,7 @@ def verify_current_user_password_api(request):
 
         # 1. Admin Verification
         if active_role == "admin" or validate_admin_token(request):
-            if password == env_pass:
+            if env_pass and hmac.compare_digest(password, env_pass):
                 reset_failed_attempts(request, action="verify_pwd")
                 return JsonResponse({"success": True, "message": "ยืนยันรหัสผ่านผู้ดูแลระบบสำเร็จ"})
             else:
@@ -1517,7 +1535,7 @@ def verify_current_user_password_api(request):
                 or StaffUser.objects.filter(email__iexact=target_staff, is_active=True).first()
             )
             if staff_db:
-                if staff_db.password_hash == hashed_pass or staff_db.password_plain == password:
+                if staff_db.password_hash and hmac.compare_digest(staff_db.password_hash, hashed_pass):
                     reset_failed_attempts(request, action="verify_pwd")
                     return JsonResponse({"success": True, "message": "ยืนยันรหัสผ่านบุคลากรสำเร็จ"})
                 else:
@@ -1560,7 +1578,7 @@ def verify_current_user_password_api(request):
                         break
 
             if student_db and (student_db.password_hash or student_db.password_plain):
-                if student_db.password_hash == hashed_pass or student_db.password_plain == password:
+                if student_db.password_hash and hmac.compare_digest(student_db.password_hash, hashed_pass):
                     reset_failed_attempts(request, action="verify_pwd")
                     return JsonResponse({"success": True, "message": "ยืนยันรหัสผ่านสำเร็จ"})
                 else:
@@ -1955,11 +1973,11 @@ def student_confirm_new_password_api(request):
 
         if st_obj:
             st_obj.password_hash = hashed_pass
-            st_obj.password_plain = new_password
+            st_obj.password_plain = None
             st_obj.save()
             student_name = st_obj.name
 
-        # 4. Update JSON accounts
+        # 4. Update JSON accounts (Hash only)
         accounts = read_json_file(ACCOUNTS_FILE, default={"students": [], "staff": []})
         st_acc = next(
             (
@@ -1972,14 +1990,13 @@ def student_confirm_new_password_api(request):
         )
         if st_acc:
             st_acc["password_hash"] = hashed_pass
-            st_acc["password_plain"] = new_password
+            st_acc.pop("password_plain", None)
         else:
             accounts["students"].append(
                 {
                     "student_id": student_id,
                     "name": student_name or f"นักศึกษา {student_id}",
                     "password_hash": hashed_pass,
-                    "password_plain": new_password,
                     "created_at": datetime.now().isoformat(),
                 }
             )
@@ -2044,14 +2061,13 @@ def staff_request_reset_api(request):
         if staff_match:
             target_username = staff_match.get("username")
             target_email = staff_match.get("email")
-        elif (
+        elif env_user and (
             identifier == env_user
             or identifier == "admin"
-            or identifier == "lnwpoon007x"
-            or identifier.lower() == "mpoontv1234@gmail.com"
+            or (os.getenv("EMAIL_HOST_USER", "") and identifier.lower() == os.getenv("EMAIL_HOST_USER", "").lower())
         ):
             target_username = "ผู้ดูแลระบบหลัก (Admin)"
-            target_email = os.getenv("EMAIL_HOST_USER", "mpoontv1234@gmail.com")
+            target_email = os.getenv("EMAIL_HOST_USER", "")
         else:
             return JsonResponse(
                 {
@@ -2327,10 +2343,10 @@ def staff_confirm_new_password_api(request):
         )
         if staff_db:
             staff_db.password_hash = hashed_pass
-            staff_db.password_plain = new_password
+            staff_db.password_plain = None
             staff_db.save()
 
-        # 4. Update JSON accounts
+        # 4. Update JSON accounts (Hash only)
         accounts = read_json_file(ACCOUNTS_FILE, default={"students": [], "staff": []})
         staff_acc = next(
             (
@@ -2342,14 +2358,13 @@ def staff_confirm_new_password_api(request):
         )
         if staff_acc:
             staff_acc["password_hash"] = hashed_pass
-            staff_acc["password_plain"] = new_password
+            staff_acc.pop("password_plain", None)
         else:
             accounts["staff"].append(
                 {
                     "username": username,
                     "email": email,
                     "password_hash": hashed_pass,
-                    "password_plain": new_password,
                     "created_at": datetime.now().isoformat(),
                 }
             )

@@ -1,4 +1,5 @@
 import os
+import hmac
 import json
 import threading
 from pathlib import Path
@@ -9,17 +10,24 @@ from django.shortcuts import render, redirect
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_FILE = BASE_DIR / 'data' / 'buildings.json'
 
+
+def _get_mongo_uris():
+    uris = []
+    env_uri = os.getenv('MONGODB_URI', '').strip()
+    if env_uri:
+        uris.append(env_uri)
+    if os.getenv('ENABLE_LOCAL_MONGO', 'False').lower() in ('true', '1', 'yes'):
+        uris.append('mongodb://localhost:27017/')
+    return uris
+
+
 def sync_remote_stores_background(data):
-    """Sync to MongoDB Atlas Cloud & Local MongoDB in background"""
-    mongo_uris = [
-        "mongodb+srv://lnwpoon:poon300450@sensordata.80rr4am.mongodb.net/?appName=Sensordata",
-        "mongodb://localhost:27017/"
-    ]
-    for uri in mongo_uris:
+    """Sync to MongoDB (if MONGODB_URI configured) & Local MySQL in background"""
+    for uri in _get_mongo_uris():
         try:
             import pymongo
             from pymongo import ReplaceOne
-            client = pymongo.MongoClient(uri, serverSelectionTimeoutMS=1500, tlsAllowInvalidCertificates=True)
+            client = pymongo.MongoClient(uri, serverSelectionTimeoutMS=1500)
             db = client["sskru_map"]
             collection = db["buildings"]
             reqs = [ReplaceOne({'id': b['id']}, dict(b), upsert=True) for b in data]
@@ -32,8 +40,13 @@ def sync_remote_stores_background(data):
     try:
         import pymysql
         conn = pymysql.connect(
-            host='localhost', port=3306, user='root', password='',
-            database='sskru_map', charset='utf8mb4', connect_timeout=1
+            host=os.getenv('MYSQL_HOST', 'localhost'),
+            port=int(os.getenv('MYSQL_PORT', 3306)),
+            user=os.getenv('MYSQL_USER', 'root'),
+            password=os.getenv('MYSQL_PASSWORD', ''),
+            database=os.getenv('MYSQL_DATABASE', 'sskru_map'),
+            charset='utf8mb4',
+            connect_timeout=1
         )
         with conn.cursor() as cursor:
             cursor.execute("DELETE FROM buildings;")
@@ -70,18 +83,14 @@ def read_buildings():
                 data = json.load(f)
                 if data and isinstance(data, list) and len(data) > 0:
                     return data
-    except Exception as e:
-        print("Error reading buildings file database:", e)
+    except Exception:
+        pass
 
-    # 2. Fallback to MongoDB Atlas Cloud & Local MongoDB
-    mongo_uris = [
-        "mongodb+srv://lnwpoon:poon300450@sensordata.80rr4am.mongodb.net/?appName=Sensordata",
-        "mongodb://localhost:27017/"
-    ]
-    for uri in mongo_uris:
+    # 2. Fallback to MongoDB (if configured)
+    for uri in _get_mongo_uris():
         try:
             import pymongo
-            client = pymongo.MongoClient(uri, serverSelectionTimeoutMS=1200, tlsAllowInvalidCertificates=True)
+            client = pymongo.MongoClient(uri, serverSelectionTimeoutMS=1200)
             client.admin.command('ping')
             db = client["sskru_map"]
             collection = db["buildings"]
@@ -95,8 +104,13 @@ def read_buildings():
     try:
         import pymysql
         conn = pymysql.connect(
-            host='localhost', port=3306, user='root', password='',
-            database='sskru_map', charset='utf8mb4', connect_timeout=1
+            host=os.getenv('MYSQL_HOST', 'localhost'),
+            port=int(os.getenv('MYSQL_PORT', 3306)),
+            user=os.getenv('MYSQL_USER', 'root'),
+            password=os.getenv('MYSQL_PASSWORD', ''),
+            database=os.getenv('MYSQL_DATABASE', 'sskru_map'),
+            charset='utf8mb4',
+            connect_timeout=1
         )
         with conn.cursor() as cursor:
             cursor.execute("SELECT json_data FROM buildings ORDER BY id ASC;")
@@ -152,27 +166,43 @@ def admin_login(request):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
 
+    from admin_panel.views import (
+        check_rate_limit, record_failed_attempt, reset_failed_attempts,
+        get_admin_credentials, create_admin_session
+    )
+
+    allowed, limit_msg = check_rate_limit(request, action='admin_login', max_attempts=5, lock_minutes=10)
+    if not allowed:
+        return JsonResponse({'success': False, 'message': limit_msg}, status=429)
+
     try:
         payload = json.loads(request.body.decode('utf-8'))
         user = payload.get('username', '').strip()
         pass_val = payload.get('password', '').strip()
 
-        env_user = os.getenv('ADMIN_USERNAME', 'lnwpoon007x')
-        env_pass = os.getenv('ADMIN_PASSWORD', 'poon300450')
+        env_user, env_pass = get_admin_credentials()
+        if not env_user or not env_pass:
+            return JsonResponse({'success': False, 'message': 'ยังไม่ได้ตั้งค่าบัญชีผู้ดูแลระบบในไฟล์ .env'}, status=500)
 
-        if user == env_user and pass_val == env_pass:
+        if hmac.compare_digest(user, env_user) and hmac.compare_digest(pass_val, env_pass):
+            reset_failed_attempts(request, action='admin_login')
+            token = create_admin_session()
+            request.session.cycle_key()
+            request.session['admin_token'] = token
+            request.session['user_role'] = 'admin'
             return JsonResponse({
                 'success': True,
-                'message': 'เข้าสู่ระบบแอดมินสำเร็จ',
-                'token': 'django_admin_token_sskru_2026'
+                'message': 'เข้าสู่ระบบแอดมินสำเร็จ'
             })
         else:
+            record_failed_attempt(request, action='admin_login', max_attempts=5, lock_minutes=10)
             return JsonResponse({
                 'success': False,
                 'message': 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง'
             }, status=401)
-    except Exception as e:
-        return JsonResponse({'success': False, 'message': str(e)}, status=400)
+    except Exception:
+        return JsonResponse({'success': False, 'message': 'รูปแบบข้อมูลไม่ถูกต้อง'}, status=400)
+
 
 @csrf_exempt
 def buildings_list(request):
@@ -185,6 +215,10 @@ def buildings_list(request):
         })
 
     elif request.method == 'POST':
+        from admin_panel.views import validate_admin_token
+        if not validate_admin_token(request):
+            return JsonResponse({'success': False, 'message': 'ไม่มีสิทธิ์เข้าถึง (ต้องเข้าสู่ระบบผู้ดูแลระบบ)'}, status=401)
+
         try:
             new_building = json.loads(request.body.decode('utf-8'))
             if not new_building or 'name' not in new_building or 'coords' not in new_building:
@@ -199,10 +233,11 @@ def buildings_list(request):
                 return JsonResponse({'success': True, 'message': 'บันทึกอาคารใหม่สำเร็จ', 'data': new_building}, status=201)
             else:
                 return JsonResponse({'success': False, 'message': 'ไม่สามารถเขียนข้อมูลลงไฟล์ได้'}, status=500)
-        except Exception as e:
-            return JsonResponse({'success': False, 'message': str(e)}, status=400)
+        except Exception:
+            return JsonResponse({'success': False, 'message': 'ข้อมูลคำขอไม่ถูกต้อง'}, status=400)
 
     return JsonResponse({'success': False, 'message': 'Method not allowed'}, status=405)
+
 
 @csrf_exempt
 def building_detail(request, building_id):
@@ -216,7 +251,11 @@ def building_detail(request, building_id):
     if request.method == 'GET':
         return JsonResponse({'success': True, 'data': buildings[idx]})
 
-    elif request.method == 'PUT':
+    from admin_panel.views import validate_admin_token
+    if not validate_admin_token(request):
+        return JsonResponse({'success': False, 'message': 'ไม่มีสิทธิ์เข้าถึง (ต้องเข้าสู่ระบบผู้ดูแลระบบ)'}, status=401)
+
+    if request.method == 'PUT':
         try:
             updated_data = json.loads(request.body.decode('utf-8'))
             buildings[idx].update(updated_data)
@@ -226,8 +265,8 @@ def building_detail(request, building_id):
                 return JsonResponse({'success': True, 'message': 'อัปเดตข้อมูลสำเร็จ', 'data': buildings[idx]})
             else:
                 return JsonResponse({'success': False, 'message': 'ไม่สามารถอัปเดตไฟล์ได้'}, status=500)
-        except Exception as e:
-            return JsonResponse({'success': False, 'message': str(e)}, status=400)
+        except Exception:
+            return JsonResponse({'success': False, 'message': 'ข้อมูลคำขอไม่ถูกต้อง'}, status=400)
 
     elif request.method == 'DELETE':
         removed = buildings.pop(idx)

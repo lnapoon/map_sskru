@@ -1,10 +1,55 @@
 <?php
 require_once __DIR__ . '/config.php';
 
+if (session_status() === PHP_SESSION_NONE) {
+    ini_set('session.use_strict_mode', '1');
+    session_set_cookie_params([
+        'lifetime' => 86400 * 7,
+        'path' => '/',
+        'secure' => (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off'),
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
+    session_start();
+}
+
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
 header('Pragma: no-cache');
 header('Expires: 0');
+
+$env_cfg = load_env_php();
+$env_admin_user = $env_cfg['ADMIN_USERNAME'] ?? '';
+$env_admin_pass = $env_cfg['ADMIN_PASSWORD'] ?? '';
+$env_admin_email = $env_cfg['EMAIL_HOST_USER'] ?? '';
+
+function log_user_activity_php($uid, $name, $role, $email = '') {
+    $log_file = dirname(__DIR__) . '/data/user_activity_logs.json';
+    $logs = file_exists($log_file) ? json_decode(file_get_contents($log_file), true) ?: [] : [];
+    $role_th = ($role === 'admin') ? 'ผู้ดูแลระบบ' : (($role === 'staff') ? 'บุคลากร / อาจารย์' : (($role === 'guest') ? 'บุคคลทั่วไป' : 'นักศึกษา'));
+    $entry = [
+        'user_id' => $uid,
+        'name' => $name,
+        'email' => $email,
+        'role' => $role,
+        'role_th' => $role_th,
+        'device' => 'Web',
+        'os' => 'Unknown',
+        'browser' => 'Browser',
+        'ip' => $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1',
+        'timestamp' => date('c'),
+        'time_formatted' => date('H:i น.'),
+        'date_formatted' => date('d/m/Y')
+    ];
+    array_unshift($logs, $entry);
+    $logs = array_slice($logs, 0, 100);
+    @file_put_contents($log_file, json_encode($logs, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+}
+
+function is_php_admin_authenticated() {
+    return (($_SESSION['user_role'] ?? '') === 'admin' && !empty($_SESSION['admin_token']))
+        || (!empty($_SESSION['admin_logged_in']) && $_SESSION['admin_logged_in'] === true);
+}
 
 $method = $_SERVER['REQUEST_METHOD'];
 $id = isset($_GET['id']) ? intval($_GET['id']) : null;
@@ -336,9 +381,9 @@ if ($action) {
         }
 
         if (!$target_username) {
-            if ($identifier === 'admin' || $identifier === 'lnwpoon007x' || strtolower($identifier) === 'mpoontv1234@gmail.com') {
+            if ($env_admin_user && ($identifier === 'admin' || $identifier === $env_admin_user || ($env_admin_email && strtolower($identifier) === strtolower($env_admin_email)))) {
                 $target_username = 'ผู้ดูแลระบบ (Admin)';
-                $target_email = 'mpoontv1234@gmail.com';
+                $target_email = $env_admin_email;
             } else {
                 http_response_code(404);
                 echo json_encode(['success' => false, 'message' => 'ไม่พบบัญชีบุคลากรที่ระบุในระบบ']);
@@ -347,7 +392,7 @@ if ($action) {
         }
 
         $token = bin2hex(random_bytes(24));
-        $otp = strval(rand(100000, 999999));
+        $otp = strval(random_int(100000, 999999));
         $expires_at = date('c', strtotime('+15 minutes'));
 
         // Clear previous resets for this staff
@@ -489,10 +534,9 @@ if ($action) {
         }
 
 
-        // 1. Admin password check
-        $is_admin = (!empty($_SESSION['admin_logged_in']) && $_SESSION['admin_logged_in'] === true);
-        if ($is_admin) {
-            if ($pass === 'poon300450') {
+        // 1. Admin password check (Strictly from .env with constant-time compare)
+        if (is_php_admin_authenticated()) {
+            if ($env_admin_pass && hash_equals($env_admin_pass, $pass)) {
                 echo json_encode(['success' => true, 'message' => 'ยืนยันรหัสผ่านสำเร็จ (Admin)']);
                 exit();
             } else {
@@ -508,7 +552,7 @@ if ($action) {
             $hashed = hash('sha256', $pass);
             foreach ($accounts['staff'] as $st) {
                 if (strtolower($st['username'] ?? '') === $staff_un || strtolower($st['email'] ?? '') === $staff_un) {
-                    if (($st['password_hash'] ?? '') === $hashed || ($st['password'] ?? '') === $pass) {
+                    if (!empty($st['password_hash']) && hash_equals($st['password_hash'], $hashed)) {
                         echo json_encode(['success' => true, 'message' => 'ยืนยันรหัสผ่านสำเร็จ']);
                         exit();
                     }
@@ -528,7 +572,7 @@ if ($action) {
                 $st_sid = $st['student_id'] ?? '';
                 $st_clean = preg_replace('/[^0-9a-zA-Z]/', '', $st_sid);
                 if ($st_sid === $sid || ($clean_sid && $st_clean === $clean_sid)) {
-                    if (($st['password_hash'] ?? '') === $hashed || ($st['password'] ?? '') === $pass || ($st['password_plain'] ?? '') === $pass) {
+                    if (!empty($st['password_hash']) && hash_equals($st['password_hash'], $hashed)) {
                         echo json_encode(['success' => true, 'message' => 'ยืนยันรหัสผ่านสำเร็จ']);
                         exit();
                     } else {
@@ -540,7 +584,7 @@ if ($action) {
             }
 
             // Fallback for unregistered student (ID match)
-            if ($pass === $sid || $pass === $clean_sid) {
+            if (hash_equals($sid, $pass) || ($clean_sid && hash_equals($clean_sid, $pass))) {
                 echo json_encode(['success' => true, 'message' => 'ยืนยันรหัสผ่านสำเร็จ']);
                 exit();
             }
@@ -576,7 +620,6 @@ if ($action) {
             'username' => $user,
             'email' => $email,
             'password_hash' => $hashed,
-            'password_plain' => $pass,
             'is_approved' => false,
             'created_at' => date('c')
         ];
@@ -604,42 +647,21 @@ if ($action) {
             exit();
         }
 
-        function log_user_activity_php($uid, $name, $role, $email = '') {
-            $log_file = dirname(__DIR__) . '/data/user_activity_logs.json';
-            $logs = file_exists($log_file) ? json_decode(file_get_contents($log_file), true) ?: [] : [];
-            $role_th = ($role === 'admin') ? 'ผู้ดูแลระบบ' : (($role === 'staff') ? 'บุคลากร / อาจารย์' : 'นักศึกษา');
-            $entry = [
-                'user_id' => $uid,
-                'name' => $name,
-                'email' => $email,
-                'role' => $role,
-                'role_th' => $role_th,
-                'device' => 'Desktop',
-                'os' => 'macOS',
-                'browser' => 'Safari',
-                'ip' => $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1',
-                'timestamp' => date('c'),
-                'time_formatted' => date('H:i น.'),
-                'date_formatted' => date('d/m/Y')
-            ];
-            array_unshift($logs, $entry);
-            $logs = array_slice($logs, 0, 100);
-            file_put_contents($log_file, json_encode($logs, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
-        }
-
-        if ($ident === 'lnwpoon007x' && $pass === 'poon300450') {
+        if ($env_admin_user && $env_admin_pass && hash_equals($env_admin_user, $ident) && hash_equals($env_admin_pass, $pass)) {
             unset($_SESSION['staff_login_failed']);
             unset($_SESSION['staff_login_lock']);
+            session_regenerate_id(true);
             $_SESSION['user_role'] = 'admin';
-            $_SESSION['admin_token'] = bin2hex(random_bytes(16));
-            log_user_activity_php('lnwpoon007x', 'ผู้ดูแลระบบ (Admin)', 'admin', 'mpoontv1234@gmail.com');
+            $_SESSION['admin_logged_in'] = true;
+            $_SESSION['admin_token'] = bin2hex(random_bytes(32));
+            log_user_activity_php($env_admin_user, 'ผู้ดูแลระบบ (Admin)', 'admin', $env_admin_email);
             echo json_encode(['success' => true, 'role' => 'admin', 'redirect' => 'admin_dashboard.php', 'message' => 'เข้าสู่ระบบผู้ดูแลระบบสำเร็จ']);
             exit();
         }
         
         $hashed = hash('sha256', $pass);
         foreach ($accounts['staff'] as $st) {
-            if ((strtolower($st['username'] ?? '') === strtolower($ident) || strtolower($st['email'] ?? '') === strtolower($ident)) && ($st['password_hash'] === $hashed || ($st['password_plain'] ?? '') === $pass)) {
+            if ((strtolower($st['username'] ?? '') === strtolower($ident) || strtolower($st['email'] ?? '') === strtolower($ident)) && !empty($st['password_hash']) && hash_equals($st['password_hash'], $hashed)) {
                 $is_app = $st['is_approved'] ?? false;
                 if (!$is_app) {
                     http_response_code(403);
@@ -653,6 +675,7 @@ if ($action) {
 
                 unset($_SESSION['staff_login_failed']);
                 unset($_SESSION['staff_login_lock']);
+                session_regenerate_id(true);
                 $_SESSION['user_role'] = 'staff';
                 $_SESSION['staff_username'] = $st['username'];
                 $_SESSION['staff_email'] = $st['email'] ?? '';
@@ -673,34 +696,61 @@ if ($action) {
     }
 
     if ($action === 'student_login') {
+        $failed_count = $_SESSION['student_login_failed'] ?? 0;
+        $lock_until = $_SESSION['student_login_lock'] ?? 0;
+        if (time() < $lock_until) {
+            $rem = ceil(($lock_until - time()) / 60);
+            http_response_code(429);
+            echo json_encode(['success' => false, 'message' => "ระบบตรวจพบการพยายามเข้าสู่ระบบไม่ถูกต้องเกินกำหนด กรุณารอ $rem นาที"]);
+            exit();
+        }
+
         $sid = trim($input_data['student_id'] ?? '');
         $pass = trim($input_data['password'] ?? '');
         $clean_sid = preg_replace('/[^0-9a-zA-Z]/', '', $sid);
         $hashed = hash('sha256', $pass);
         
+        $matched_registered = false;
         foreach ($accounts['students'] as $st) {
             $st_sid = $st['student_id'] ?? '';
             $st_clean = preg_replace('/[^0-9a-zA-Z]/', '', $st_sid);
-            if (($st_sid === $sid || ($clean_sid && $st_clean === $clean_sid)) && ($st['password_hash'] === $hashed || ($st['password_plain'] ?? '') === $pass)) {
-                $_SESSION['student_id'] = $st['student_id'];
-                $_SESSION['student_name'] = $st['name'];
-                log_user_activity_php($st['student_id'], $st['name'], 'student', "stu{$st_clean}@sskru.ac.th");
-                echo json_encode(['success' => true, 'role' => 'student', 'redirect' => 'index.php', 'user_name' => $st['name']]);
-                exit();
+            if ($st_sid === $sid || ($clean_sid && $st_clean === $clean_sid)) {
+                $matched_registered = true;
+                if (!empty($st['password_hash']) && hash_equals($st['password_hash'], $hashed)) {
+                    unset($_SESSION['student_login_failed'], $_SESSION['student_login_lock']);
+                    session_regenerate_id(true);
+                    $_SESSION['user_role'] = 'student';
+                    $_SESSION['student_id'] = $st['student_id'];
+                    $_SESSION['student_name'] = $st['name'];
+                    log_user_activity_php($st['student_id'], $st['name'], 'student', "stu{$st_clean}@sskru.ac.th");
+                    echo json_encode(['success' => true, 'role' => 'student', 'redirect' => 'index.php', 'user_name' => $st['name']]);
+                    exit();
+                }
+                break;
             }
         }
         
-        // Check roster if not registered yet
-        foreach ($roster as $r) {
-            $r_sid = $r['student_id'] ?? '';
-            $r_clean = preg_replace('/[^0-9a-zA-Z]/', '', $r_sid);
-            if ($r_sid === $sid || ($clean_sid && $r_clean === $clean_sid)) {
-                $_SESSION['student_id'] = $r['student_id'];
-                $_SESSION['student_name'] = $r['name'];
-                log_user_activity_php($r['student_id'], $r['name'], 'student', "stu{$r_clean}@sskru.ac.th");
-                echo json_encode(['success' => true, 'role' => 'student', 'redirect' => 'index.php', 'user_name' => $r['name']]);
-                exit();
+        // Check roster ONLY if student has not registered a custom password yet (must match student_id)
+        if (!$matched_registered) {
+            foreach ($roster as $r) {
+                $r_sid = $r['student_id'] ?? '';
+                $r_clean = preg_replace('/[^0-9a-zA-Z]/', '', $r_sid);
+                if (($r_sid === $sid || ($clean_sid && $r_clean === $clean_sid)) && (hash_equals($r_sid, $pass) || ($r_clean && hash_equals($r_clean, $pass)))) {
+                    unset($_SESSION['student_login_failed'], $_SESSION['student_login_lock']);
+                    session_regenerate_id(true);
+                    $_SESSION['user_role'] = 'student';
+                    $_SESSION['student_id'] = $r['student_id'];
+                    $_SESSION['student_name'] = $r['name'];
+                    log_user_activity_php($r['student_id'], $r['name'], 'student', "stu{$r_clean}@sskru.ac.th");
+                    echo json_encode(['success' => true, 'role' => 'student', 'redirect' => 'index.php', 'user_name' => $r['name']]);
+                    exit();
+                }
             }
+        }
+
+        $_SESSION['student_login_failed'] = ($failed_count + 1);
+        if ($_SESSION['student_login_failed'] >= 5) {
+            $_SESSION['student_login_lock'] = time() + 600;
         }
         
         http_response_code(401);
@@ -788,6 +838,13 @@ if ($method === 'GET') {
     } else {
         echo json_encode(['success' => true, 'count' => count($buildings), 'data' => $buildings]);
     }
+    exit();
+}
+
+// Require Admin authentication for all write operations (POST / PUT / DELETE)
+if (in_array($method, ['POST', 'PUT', 'DELETE'], true) && !is_php_admin_authenticated()) {
+    http_response_code(401);
+    echo json_encode(['success' => false, 'message' => 'ไม่มีสิทธิ์เข้าถึง (ต้องเข้าสู่ระบบผู้ดูแลระบบ)']);
     exit();
 }
 

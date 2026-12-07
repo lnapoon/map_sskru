@@ -5,7 +5,6 @@
       "name": "นายมนต์พระกาญจน์ คำเหลือ",
       "faculty": "มหาวิทยาลัยราชภัฏศรีสะเกษ",
       "password_hash": "7db8f6b08b38f85ed13007e4ac03732a1bdf10b51f611d3312838b74cbad06bf",
-      "password_plain": "poon1150",
       "created_at": "2026-09-01T23:42:05.051060"
     },
     {
@@ -13,7 +12,6 @@
       "name": "นายอภิวัฒน์ อบอุ่น",
       "faculty": "มหาวิทยาลัยราชภัฏศรีสะเกษ",
       "password_hash": "1734948acf003e136f4b446ff4a8b539dfc7df52a61a16b7d58f51084a33f915",
-      "password_plain": "new_super_pass_2026",
       "created_at": "2026-09-02T10:28:31.776765"
     },
     {
@@ -21,7 +19,6 @@
       "name": "นายทดสอบ ระบบใหม่",
       "faculty": "มหาวิทยาลัยราชภัฏศรีสะเกษ",
       "password_hash": "aec5060f0e3abdca865abed07dd33e15b93d82515f4abbaa37688d3da3f406bb",
-      "password_plain": "new_pass_8888",
       "created_at": "2026-09-02T10:46:12.056432"
     },
     {
@@ -29,7 +26,6 @@
       "name": "นาย เกียรติยศ รักษาเชื้อ",
       "faculty": "มหาวิทยาลัยราชภัฏศรีสะเกษ",
       "password_hash": "e61f3163d7f584fac05fa6ad49c5796ccee3abe0d9f2cc3a93482059d7caec50",
-      "password_plain": "KiatyotPass2026!",
       "created_at": "2026-09-02T12:50:11.971451"
     },
     {
@@ -37,7 +33,6 @@
       "name": "นาย สิวะดล รักชาติ",
       "faculty": "มหาวิทยาลัยราชภัฏศรีสะเกษ",
       "password_hash": "74d6fa6f586f5dcddbe75d6cc40cc29c4d1f8261075f73d044e4f6bc7a684608",
-      "password_plain": "maymay27",
       "created_at": "2026-09-02T12:52:42.759335"
     },
     {
@@ -45,7 +40,6 @@
       "name": "นาย วายุ บัวศรี",
       "faculty": "มหาวิทยาลัยราชภัฏศรีสะเกษ",
       "password_hash": "a5ad7e6d5225ad00c5f05ddb6bb3b1597a843cc92f6cf188490ffcb88a1ef4ef",
-      "password_plain": "5555555555",
       "created_at": "2026-09-02T12:55:06.762196"
     },
     {
@@ -53,7 +47,6 @@
       "name": "นาย ปุนยเทพ อารีย์รัตน์กุล",
       "faculty": "มหาวิทยาลัยราชภัฏศรีสะเกษ",
       "password_hash": "e516ec3e2077f60cd857582120d2a230277c124f2db1abacf5db8525b5dcca77",
-      "password_plain": "113333555555",
       "created_at": "2026-09-02T14:06:52.082437"
     },
     {
@@ -61,7 +54,6 @@
       "name": "นาย รฐนันท์ วสุนันต์",
       "faculty": "มหาวิทยาลัยราชภัฏศรีสะเกษ",
       "password_hash": "ef797c8118f02dfb649607dd5d3f8c7623048c9c063d532cc95c5ed7a898a64f",
-      "password_plain": "12345678",
       "created_at": "2026-09-02T17:38:08.567488"
     }
   ],

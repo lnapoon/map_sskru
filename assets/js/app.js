@@ -2490,6 +2490,7 @@ function closeInfoPanel() {
 }
 
 function shareBuildingLocation(b) {
+  trackEvent('share', b.name);
   const displayNum = (b.code || b.id);
   const shareTitle = `ตำแหน่ง ${b.name}`;
   const shareText = `เช็คพิกัดอาคาร ${displayNum}. ${b.name} (${b.nameEn}) ในวิทยาเขต มรภ.ศรีสะเกษ ได้ที่พิกัดด้านล่าง`;
@@ -2562,6 +2563,7 @@ function filterByCategory(category) {
   });
 }
 
+let _searchTrackTimer = null;
 function handleSearchInput(e) {
   const query = e.target.value.trim().toLowerCase();
   const dropdown = document.getElementById("search-suggestions");
@@ -2574,6 +2576,10 @@ function handleSearchInput(e) {
   }
 
   clearBtn.style.display = "block";
+  if (query.length >= 2) {
+    clearTimeout(_searchTrackTimer);
+    _searchTrackTimer = setTimeout(() => trackEvent('search', query), 600);
+  }
 
   const matches = adminBuildings.filter(b => {
     return b.name.toLowerCase().includes(query) ||
@@ -2647,6 +2653,7 @@ function calculateHaversineDistance(lat1, lon1, lat2, lon2) {
   return Math.round(R * c); // in meters
 }
 
+let _gpsTrackedOnce = false;
 function updateLocationPosition(pos) {
   const lat = pos.coords.latitude;
   const lng = pos.coords.longitude;
@@ -2654,6 +2661,11 @@ function updateLocationPosition(pos) {
 
   const isInsideCampus = (lat >= GEOFENCE.latMin && lat <= GEOFENCE.latMax &&
                           lng >= GEOFENCE.lngMin && lng <= GEOFENCE.lngMax);
+
+  if (!_gpsTrackedOnce) {
+    _gpsTrackedOnce = true;
+    trackEvent('gps_track', isInsideCampus ? 'inside_campus' : 'outside_campus');
+  }
 
   const distToCampusMeters = calculateHaversineDistance(lat, lng, 15.1186, 104.3605);
   const distFormatted = distToCampusMeters >= 1000
@@ -3318,7 +3330,7 @@ async function saveBuildingsToStorage(actionType = null, buildingItem = null) {
         res = await fetch(adminUrl, opts);
       }
       if (!res.ok) {
-        let phpUrl = `api.php${buildingItem.id ? '?id=' + buildingItem.id : ''}`;
+        let phpUrl = `auth/api.php${buildingItem.id ? '?id=' + buildingItem.id : ''}`;
         res = await fetch(phpUrl, opts);
       }
       const resData = await res.json();
